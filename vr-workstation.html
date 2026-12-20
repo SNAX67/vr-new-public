@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>VR Workstation</title>
+<meta name="claude:search" content="A 3D workspace of floating app windows arranged in an arc around you, like a VR desktop. Look around by moving the phone (gyroscope) or by dragging. Windows include a browser, notes, calculator and clock; add more browser windows. Similar to a virtual multi-monitor desktop or Meta Quest workspace.">
+<style>
+:root{--bg:#05070d;--fg:#e8ecf4;--acc:#5aa2ff;--win:#10141f;--bar:#161c2b;--line:#27324a;--mut:#9aa6c0}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,system-ui,sans-serif;overscroll-behavior:none;-webkit-text-size-adjust:100%}
+button{font:inherit;color:inherit;cursor:pointer}
+/* AR mode: live camera behind everything */
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;display:none}
+html.cam,html.cam body{background:transparent}
+html.cam #cam{display:block}
+html.cam #floor{display:none}
+#hand{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:8}
+.hov{outline:3px solid #7dffb0!important;outline-offset:-3px}
+.win.grab{transition:none}
+#vr-debug{position:fixed;left:8px;top:8px;z-index:9;margin:0;padding:6px 8px;background:rgba(0,0,0,.65);color:#7dffb0;font:11px/1.35 ui-monospace,Menlo,monospace;border-radius:8px;pointer-events:none;max-width:62vw;white-space:pre-wrap;word-break:break-word}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<video id="cam" playsinline muted autoplay></video>
+<!-- Empty space you drag to look around (sits under the windows so windows keep their own scrolling) -->
+<div id="drag"></div>
+<style>
+#drag{position:fixed;inset:0;touch-action:none}
+#viewport{position:fixed;inset:0;pointer-events:none;perspective:600px;overflow:hidden}
+#world{position:absolute;left:50%;top:50%;width:0;height:0;transform-style:preserve-3d;will-change:transform}
+#floor{position:absolute;width:4000px;height:4000px;left:-2000px;top:-2000px;transform:translateY(300px) rotateX(90deg);
+  background-image:linear-gradient(rgba(90,162,255,.22) 1px,transparent 1px),linear-gradient(90deg,rgba(90,162,255,.22) 1px,transparent 1px);
+  background-size:100px 100px;-webkit-mask-image:radial-gradient(circle,#000 0,transparent 55%);mask-image:radial-gradient(circle,#000 0,transparent 55%)}
+</style>
+<div id="viewport"><div id="world"><div id="floor"></div></div></div>
+
+<style>
+.win{position:absolute;left:-280px;top:-180px;width:560px;height:360px;pointer-events:auto;display:flex;flex-direction:column;
+  background:var(--win);border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  -webkit-backface-visibility:hidden;backface-visibility:hidden;transition:transform .4s ease}
+.bar{height:34px;flex:none;display:flex;align-items:center;padding:0 6px 0 12px;background:var(--bar);font-weight:600}
+.bar .x{margin-left:auto;width:34px;height:34px;background:none;border:0;color:var(--mut);font-size:22px}
+.body{flex:1;min-height:0;display:flex;flex-direction:column}
+.tb{display:flex;gap:6px;padding:6px;flex:none}
+.tb input{flex:1;min-width:0;height:32px;border-radius:8px;border:1px solid var(--line);background:#0b0f18;color:var(--fg);padding:0 10px;font-size:16px}
+.tb button,.tb a{height:32px;min-width:36px;border-radius:8px;border:1px solid var(--line);background:#1b2438;display:flex;align-items:center;justify-content:center;color:var(--fg);text-decoration:none;padding:0 10px}
+iframe{flex:1;min-height:0;width:100%;border:0;background:#fff}
+.hint{flex:none;padding:3px 10px;font-size:12px;color:var(--mut);background:var(--bar)}
+textarea{flex:1;width:100%;border:0;resize:none;background:#0b0f18;color:var(--fg);padding:12px;font:16px/1.5 -apple-system,system-ui,sans-serif;outline:none}
+.calc-d{flex:none;padding:10px 14px;text-align:right;font-size:30px;font-variant-numeric:tabular-nums;background:#0b0f18;min-height:56px;overflow:hidden}
+.calc-k{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line)}
+.calc-k button{border:0;background:#161c2b;font-size:20px}
+.calc-k button.op{background:#1b2a47;color:var(--acc)}
+.clock{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+.clock .t{font-size:64px;font-weight:700;font-variant-numeric:tabular-nums}
+.clock .d{color:var(--mut)}
+.clock .tm{font-size:32px;font-variant-numeric:tabular-nums}
+.clock .row{display:flex;gap:8px}
+.clock .row button{padding:6px 16px;border-radius:8px;border:1px solid var(--line);background:#1b2438}
+</style>
+
+<style>
+#hud{position:fixed;top:10px;right:10px;display:flex;gap:6px;z-index:5}
+#hud button{width:42px;height:42px;border-radius:21px;border:1px solid var(--line);background:rgba(16,20,31,.85);font-size:18px}
+#status{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:5;padding:6px 14px;border-radius:16px;background:rgba(16,20,31,.9);border:1px solid var(--line);font-size:13px;color:var(--mut);opacity:0;transition:opacity .3s;pointer-events:none;max-width:90vw;text-align:center}
+#status.on{opacity:1}
+#start{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(circle at 50% 40%,#101a33,#05070d)}
+#start .card{max-width:420px;text-align:center}
+#start h1{margin:0 0 8px;font-size:26px}
+#start p{margin:0 0 18px;color:var(--mut)}
+#start button{padding:12px 36px;border-radius:24px;border:0;background:var(--acc);color:#04101f;font-size:17px;font-weight:700}
+</style>
+<div id="hud">
+  <button id="b-center" title="Recenter" aria-label="Recenter">⌖</button>
+  <button id="b-out" title="Zoom out" aria-label="Zoom out">−</button>
+  <button id="b-in" title="Zoom in" aria-label="Zoom in">+</button>
+  <button id="b-add" title="New browser window" aria-label="New browser window">▭</button>
+</div>
+<div id="status"></div>
+<canvas id="hand"></canvas>
+<pre id="vr-debug">starting…</pre>
+<div id="start"><div class="card">
+  <h1>VR Workstation</h1>
+  <p>Your camera becomes the background and windows float in the room. Move the phone to look around. Hold a hand in front of the back camera: pinch thumb and index finger to press buttons or grab a window by its title bar and move it.</p>
+  <button id="b-start">Start</button>
+</div></div>
+
+<script>
+(() => {
+  const D = Math.PI / 180;
+  const $ = s => document.querySelector(s);
+  const dbgState = {};
+  function dbg(k, v) {
+    dbgState[k] = v;
+    const el = $("#vr-debug");
+    if (el) el.textContent = Object.keys(dbgState).map(key => key + ': ' + dbgState[key]).join('\n');
+  }
+  addEventListener('error', e => dbg('error', e.message));
+  addEventListener('unhandledrejection', e => dbg('error', String((e.reason && e.reason.message) || e.reason)));
+  dbg('page', window.top === window ? 'top-level' : 'INSIDE A FRAME (camera/motion may be blocked)');
+  dbg('secure', String(window.isSecureContext));
+  const world = $('#world'), viewport = $('#viewport');
+
+  // ---------- camera ----------
+  let zoom = 1.6, P = 600;
+  let yaw = 0, pitch = 0;          // yaw: drag + recenter offset; pitch: drag only when no gyro
+  let dev = null;                  // latest device orientation {a,b,g} in degrees
+  let dirty = true;
+
+  function setP() { P = innerHeight * 0.785 * zoom; viewport.style.perspective = P + 'px'; dirty = true; }
+
+  // quaternions as [x,y,z,w]
+  const qmul = (a, b) => [
+    a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1],
+    a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0],
+    a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3],
+    a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2]];
+  const qaxis = (x, y, z, a) => { const s = Math.sin(a / 2); return [x*s, y*s, z*s, Math.cos(a / 2)]; };
+  const qmat = ([x, y, z, w]) => [
+    1 - 2*(y*y + z*z), 2*(x*y - z*w),     2*(x*z + y*w),
+    2*(x*y + z*w),     1 - 2*(x*x + z*z), 2*(y*z - x*w),
+    2*(x*z - y*w),     2*(y*z + x*w),     1 - 2*(x*x + y*y)];
+
+  // Device orientation -> camera quaternion (same convention as three.js DeviceOrientationControls)
+  function deviceQuat() {
+    const ang = (screen.orientation && screen.orientation.angle != null) ? screen.orientation.angle : (window.orientation || 0);
+    const e = qmul(qmul(qaxis(0, 1, 0, dev.a * D), qaxis(1, 0, 0, dev.b * D)), qaxis(0, 0, 1, -dev.g * D));
+    return qmul(qmul(e, qaxis(1, 0, 0, -Math.PI / 2)), qaxis(0, 0, 1, -ang * D));
+  }
+  const camQuat = () => dev ? qmul(qaxis(0, 1, 0, yaw), deviceQuat()) : qmul(qaxis(0, 1, 0, yaw), qaxis(1, 0, 0, pitch));
+
+  const S = [1, -1, 1];   // CSS has y pointing down
+  function render() {
+    const R = qmat(camQuat());
+    const V = (i, j) => S[i] * S[j] * R[j*3 + i];   // inverse rotation, converted to CSS axes
+    world.style.transform = `translateZ(${P}px) matrix3d(${V(0,0)},${V(1,0)},${V(2,0)},0,${V(0,1)},${V(1,1)},${V(2,1)},0,${V(0,2)},${V(1,2)},${V(2,2)},0,0,0,0,1)`;
+  }
+  function loop() { if (dirty) { dirty = false; render(); } requestAnimationFrame(loop); }
+
+  function recenter() {
+    if (dev) {
+      const m = qmat(deviceQuat());
+      yaw = -Math.atan2(m[2], m[8]);   // forward = (-m[2], -m[5], -m[8])
+    } else { yaw = 0; pitch = 0; }
+    dirty = true;
+  }
+
+  // ---------- look around by dragging empty space ----------
+  const drag = $('#drag');
+  let last = null;
+  drag.addEventListener('pointerdown', e => { last = [e.clientX, e.clientY]; drag.setPointerCapture(e.pointerId); });
+  drag.addEventListener('pointermove', e => {
+    if (!last) return;
+    yaw += (e.clientX - last[0]) * 0.005;
+    if (!dev) pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - last[1]) * 0.005));
+    last = [e.clientX, e.clientY]; dirty = true;
+  });
+  const endDrag = () => { last = null; };
+  drag.addEventListener('pointerup', endDrag);
+  drag.addEventListener('pointercancel', endDrag);
+
+  // ---------- motion sensors ----------
+  let toastTimer;
+  function status(msg) {
+    const s = $('#status'); s.textContent = msg; s.classList.add('on');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => s.classList.remove('on'), 4000);
+  }
+  async function enableMotion() {
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const r = await DeviceOrientationEvent.requestPermission();
+        if (r !== 'granted') throw new Error('permission ' + r);
+      }
+      let got = false;
+      const h = e => {
+        if (e.alpha == null) return;
+        const first = !dev;
+        dev = { a: e.alpha, b: e.beta, g: e.gamma };
+        got = true;
+        if (first) { recenter(); dbg('motion', 'ok'); }
+        dirty = true;
+      };
+      addEventListener('deviceorientation', h);
+      setTimeout(() => {
+        if (!got) { removeEventListener('deviceorientation', h); dbg('motion', 'no sensor events'); status('Motion sensors unavailable here. Drag to look around.'); }
+      }, 1500);
+    } catch (err) {
+      dbg('motion', 'failed: ' + (err.message || err));
+      status('Motion sensors unavailable here. Drag to look around.');
+    }
+  }
+
+  // ---------- windows ----------
+  const wins = [];
+  const place = el => { el.style.transform = `rotateY(${el._a}deg) translateY(${el._dy}px) translateZ(-560px)`; };
+  function layout() {
+    const n = wins.length;
+    wins.forEach((el, i) => {
+      if (!el._moved) el._a = ((n - 1) / 2 - i) * 62;   // first window on the left
+      place(el);
+    });
+  }
+  function addWindow(title, bodyEl) {
+    const el = document.createElement('section');
+    el.className = 'win';
+    el.innerHTML = '<div class="bar"><span></span><button class="x" aria-label="Close window">×</button></div>';
+    el.querySelector('span').textContent = title;
+    el.append(bodyEl);
+    el.querySelector('.x').onclick = () => { el.remove(); wins.splice(wins.indexOf(el), 1); layout(); };
+    el._a = 0; el._dy = 0; el._moved = false;
+    world.append(el); wins.push(el); layout();
+  }
+  const div = cls => { const d = document.createElement('div'); d.className = cls; return d; };
+
+  // Browser
+  let browserCount = 0;
+  function browserBody(url) {
+    const id = ++browserCount;
+    const body = div('body');
+    body.innerHTML = '<div class="tb"><input type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Address"><button>Go</button><a target="_blank" rel="noopener" title="Open in Safari">↗</a></div><iframe referrerpolicy="no-referrer" title="Web page"></iframe><div class="hint">Blank? That site may block embedding. Use ↗ to open it in Safari.</div>';
+    const input = body.querySelector('input'), frame = body.querySelector('iframe'), link = body.querySelector('a');
+    input.id = 'url-' + id;
+    const go = () => {
+      let u = input.value.trim(); if (!u) return;
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'https://' + u;
+      input.value = u; frame.src = u; link.href = u;
+    };
+    input.value = url; go();
+    body.querySelector('button').onclick = go;
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    return body;
+  }
+
+  // Notes
+  function notesBody() {
+    const body = div('body'), ta = document.createElement('textarea');
+    ta.id = 'notes'; ta.placeholder = 'Type notes here…';
+    try { ta.value = localStorage.getItem('vrw-notes') || ''; } catch (e) {}
+    ta.addEventListener('input', () => { try { localStorage.setItem('vrw-notes', ta.value); } catch (e) {} });
+    body.append(ta); return body;
+  }
+
+  // Calculator
+  function evaluate(src) {
+    const t = src.replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-');
+    if (!/^[0-9+\-*/.()]+$/.test(t)) return NaN;
+    let i = 0;
+    function expr() { let v = term(); while (t[i] === '+' || t[i] === '-') { const op = t[i++]; const r = term(); v = op === '+' ? v + r : v - r; } return v; }
+    function term() { let v = factor(); while (t[i] === '*' || t[i] === '/') { const op = t[i++]; const r = factor(); v = op === '*' ? v * r : v / r; } return v; }
+    function factor() {
+      if (t[i] === '-') { i++; return -factor(); }
+      if (t[i] === '(') { i++; const v = expr(); if (t[i] !== ')') throw 0; i++; return v; }
+      const m = /^(\d+\.?\d*|\.\d+)/.exec(t.slice(i)); if (!m) throw 0;
+      i += m[0].length; return parseFloat(m[0]);
+    }
+    try { const v = expr(); return i === t.length ? v : NaN; } catch (e) { return NaN; }
+  }
+  function calcBody() {
+    const body = div('body'), disp = div('calc-d'), keys = div('calc-k');
+    let expr = ''; disp.textContent = '0';
+    '()C÷789×456−123+0.⌫='.split('').forEach(k => {
+      const b = document.createElement('button'); b.textContent = k;
+      if ('÷×−+='.includes(k)) b.className = 'op';
+      b.onclick = () => {
+        if (k === 'C') expr = '';
+        else if (k === '⌫') expr = expr.slice(0, -1);
+        else if (k === '=') { const v = evaluate(expr); expr = isNaN(v) ? '' : String(+v.toPrecision(12)); if (isNaN(v)) { disp.textContent = 'Error'; return; } }
+        else expr += k;
+        disp.textContent = expr || '0';
+      };
+      keys.append(b);
+    });
+    body.append(disp, keys); return body;
+  }
+
+  // Clock + focus timer
+  function clockBody() {
+    const body = div('body'), c = div('clock');
+    c.innerHTML = '<div class="t"></div><div class="d"></div><div class="tm">25:00</div><div class="row"><button>Start</button><button>Reset</button></div>';
+    const [t, d, tm] = c.children, [start, reset] = c.querySelectorAll('button');
+    let left = 1500, timer = null;
+    const fmt = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    const tick = () => {
+      const n = new Date();
+      t.textContent = n.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      d.textContent = n.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    };
+    tick(); setInterval(tick, 1000);
+    start.onclick = () => {
+      if (timer) { clearInterval(timer); timer = null; start.textContent = 'Start'; return; }
+      start.textContent = 'Pause';
+      timer = setInterval(() => { left--; tm.textContent = fmt(Math.max(left, 0)); if (left <= 0) { clearInterval(timer); timer = null; start.textContent = 'Start'; } }, 1000);
+    };
+    reset.onclick = () => { clearInterval(timer); timer = null; left = 1500; tm.textContent = fmt(left); start.textContent = 'Start'; };
+    body.append(c); return body;
+  }
+
+  addWindow('Calculator', calcBody());
+  addWindow('Notes', notesBody());
+  addWindow('Browser', browserBody('https://en.wikipedia.org/wiki/Virtual_reality'));
+  addWindow('Clock', clockBody());
+  addWindow('Browser', browserBody('https://news.ycombinator.com'));
+
+  // ---------- passthrough camera ----------
+  const video = $('#cam');
+  async function startCamera() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      video.srcObject = stream;
+      await video.play();
+      document.documentElement.classList.add('cam');
+      dbg('camera', 'ok ' + video.videoWidth + 'x' + video.videoHeight);
+      return true;
+    } catch (err) {
+      dbg('camera', 'failed: ' + (err.name || '') + ' ' + (err.message || ''));
+      status('Camera unavailable here. Open this page in Safari over https and allow camera access.');
+      return false;
+    }
+  }
+
+  // ---------- hand tracking (MediaPipe) ----------
+  const handCv = $('#hand'), hx = handCv.getContext('2d');
+  function sizeCanvas() { handCv.width = innerWidth; handCv.height = innerHeight; }
+  sizeCanvas(); addEventListener('resize', sizeCanvas);
+
+  // video pixel -> screen pixel, matching object-fit: cover
+  function toScreen(p) {
+    const W = innerWidth, H = innerHeight, vw = video.videoWidth, vh = video.videoHeight;
+    const s = Math.max(W / vw, H / vh);
+    return [p.x * vw * s + (W - vw * s) / 2, p.y * vh * s + (H - vh * s) / 2];
+  }
+
+  let cur = null, pinching = false, wasPinch = false, hovered = null, grab = null, connections = [];
+
+  function setHover(el) {
+    if (el === hovered) return;
+    if (hovered) hovered.classList.remove('hov');
+    hovered = el; if (el) el.classList.add('hov');
+  }
+
+  function interact(pinch) {
+    const el = document.elementFromPoint(cur[0], cur[1]);
+    const hit = el && el.closest('button,a,input,textarea,.bar');
+    if (!grab) setHover(hit);
+
+    if (pinch && !wasPinch) {                      // pinch just closed
+      const win = el && el.closest('.win');
+      if (hit && hit.matches('button,a,input,textarea')) {
+        hit.click();
+        if (hit.matches('input,textarea')) hit.focus();
+      } else if (win && hit && hit.classList.contains('bar')) {
+        grab = { win, x: cur[0], y: cur[1], a: win._a, dy: win._dy };
+        win.classList.add('grab');
+      } else if (el && el.tagName === 'IFRAME') {
+        status('Websites can\u2019t be pressed by hand. Touch the screen, or use \u2197.');
+      }
+    }
+    if (pinch && grab) {                            // dragging a window
+      const w = grab.win;
+      w._a = grab.a - (cur[0] - grab.x) / (P * D);
+      w._dy = Math.max(-220, Math.min(220, grab.dy + (cur[1] - grab.y) * 560 / P));
+      w._moved = true; place(w);
+    }
+    if (!pinch && wasPinch && grab) { grab.win.classList.remove('grab'); grab = null; }
+    wasPinch = pinch;
+  }
+
+  function onHand(lm) {
+    hx.clearRect(0, 0, handCv.width, handCv.height);
+    if (!lm) {
+      if (grab) { grab.win.classList.remove('grab'); grab = null; }
+      setHover(null); cur = null; pinching = false; wasPinch = false; return;
+    }
+    const pts = lm.map(toScreen);
+    const thumb = pts[4], index = pts[8];
+    const size = Math.hypot(pts[0][0] - pts[9][0], pts[0][1] - pts[9][1]) || 1;
+    const ratio = Math.hypot(thumb[0] - index[0], thumb[1] - index[1]) / size;
+    pinching = pinching ? ratio < 0.5 : ratio < 0.3;   // hysteresis so it doesn't flicker
+    dbg('pinch', ratio.toFixed(2) + (pinching ? ' CLOSED' : ' open'));
+
+    const target = [(thumb[0] + index[0]) / 2, (thumb[1] + index[1]) / 2];
+    cur = cur ? [cur[0] + (target[0] - cur[0]) * 0.5, cur[1] + (target[1] - cur[1]) * 0.5] : target;
+
+    // draw skeleton + cursor
+    hx.strokeStyle = 'rgba(255,255,255,.55)'; hx.lineWidth = 2; hx.beginPath();
+    for (const c of connections) { hx.moveTo(pts[c.start][0], pts[c.start][1]); hx.lineTo(pts[c.end][0], pts[c.end][1]); }
+    hx.stroke();
+    hx.fillStyle = '#fff';
+    for (const p of pts) { hx.beginPath(); hx.arc(p[0], p[1], 3, 0, 6.2832); hx.fill(); }
+    hx.strokeStyle = pinching ? '#7dffb0' : '#ffffff'; hx.lineWidth = 4;
+    hx.beginPath(); hx.arc(cur[0], cur[1], pinching ? 10 : 18, 0, 6.2832); hx.stroke();
+
+    interact(pinching);
+  }
+
+  async function startHands() {
+    dbg('hands', 'loading library…');
+    try {
+      const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+      const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+      const { HandLandmarker, FilesetResolver } = await import(base + '/vision_bundle.mjs');
+      connections = HandLandmarker.HAND_CONNECTIONS || [];
+      dbg('hands', 'loading model…');
+      const fileset = await FilesetResolver.forVisionTasks(base + '/wasm');
+      const make = delegate => HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: MODEL, delegate },
+        runningMode: 'VIDEO', numHands: 1,
+        minHandDetectionConfidence: 0.3, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 });
+
+      if (video.readyState < 2) await new Promise(r => video.addEventListener('loadeddata', r, { once: true }));
+
+      let landmarker, delegate = 'GPU';
+      try {
+        landmarker = await make('GPU');
+        landmarker.detectForVideo(video, performance.now());   // warm-up: GPU often fails here on some iPhones
+      } catch (e) {
+        dbg('gpu', 'failed, using CPU: ' + (e.message || e));
+        delegate = 'CPU';
+        landmarker = await make('CPU');
+      }
+      dbg('hands', 'ready (' + delegate + '). Show a hand 30-60 cm from the back camera');
+
+      let lastRun = 0, frames = 0, t0 = performance.now(), errs = 0, switching = false;
+      const step = () => {
+        requestAnimationFrame(step);
+        const now = performance.now();
+        if (switching || video.readyState < 2 || now - lastRun < 30) return;
+        lastRun = now;
+        try {
+          const res = landmarker.detectForVideo(video, now);
+          const lm = res.landmarks && res.landmarks[0];
+          frames++;
+          if (now - t0 > 1000) { dbg('detect', frames + '/s'); frames = 0; t0 = now; }
+          dbg('hand', lm ? 'SEEN' : 'none');
+          onHand(lm);
+        } catch (e) {
+          errs++;
+          dbg('error', 'detect: ' + (e.message || e));
+          if (errs === 3 && delegate === 'GPU') {
+            switching = true; delegate = 'CPU';
+            make('CPU').then(l => { landmarker = l; switching = false; dbg('hands', 'ready (CPU)'); })
+                       .catch(err => dbg('error', 'cpu: ' + (err.message || err)));
+          }
+        }
+      };
+      requestAnimationFrame(step);
+    } catch (err) {
+      dbg('hands', 'FAILED: ' + (err.message || err));
+      status('Hand tracking could not load. Check the green text at the top left.');
+    }
+  }
+
+  // ---------- controls ----------
+  $('#b-center').onclick = recenter;
+  $('#b-in').onclick = () => { zoom = Math.min(3, zoom * 1.2); setP(); };
+  $('#b-out').onclick = () => { zoom = Math.max(0.8, zoom / 1.2); setP(); };
+  $('#b-add').onclick = () => { if (wins.length < 7) addWindow('Browser', browserBody('https://duckduckgo.com')); else status('Close a window first.'); };
+  $('#b-start').onclick = async () => {
+    $('#start').remove();
+    await enableMotion();                    // must be first: iOS asks for motion access from this tap
+    if (await startCamera()) startHands();
+  };
+  addEventListener('resize', setP);
+
+  setP(); loop();
+})();
+</script>
+
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
